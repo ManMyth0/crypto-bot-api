@@ -1,8 +1,8 @@
 using crypto_bot_api.Data;
 using crypto_bot_api.Services;
+using crypto_bot_api.Middleware;
 using Microsoft.EntityFrameworkCore;
 using crypto_bot_api.Services.RateLimiting;
-using crypto_bot_api.Middleware;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -11,6 +11,8 @@ builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
 builder.Logging.AddDebug();
 builder.Logging.SetMinimumLevel(LogLevel.Debug);
+builder.Logging.AddFilter("Microsoft", LogLevel.Information);
+builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning);
 
 // Load user secrets before adding services
 builder.Configuration.AddUserSecrets<Program>();
