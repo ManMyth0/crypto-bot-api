@@ -1,5 +1,6 @@
 using System.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
 using crypto_bot_api.Helpers;
 using Microsoft.Extensions.Options;
@@ -9,6 +10,11 @@ namespace crypto_bot_api.Services
 {
     public class CoinbaseOrderApiClient : BaseCoinbaseApiClient, ICoinbaseOrderApiClient
     {
+        private static readonly JsonSerializerOptions OutboundJsonOptions = new()
+        {
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        };
+
         private readonly new Ed25519JwtHelper _jwtHelper;
         private readonly HttpClient _httpClient;
         private new readonly IConfiguration _configuration;
@@ -33,17 +39,75 @@ namespace crypto_bot_api.Services
             
             var jwt = _jwtHelper.GenerateJwt(uri);
             
-            // Serialize the order request to JSON, excluding position_type as it's for internal tracking only
+            // Serialize outbound payload with only one active order configuration branch.
+            var orderConfiguration = BuildOrderConfigurationPayload(orderRequest.OrderConfiguration);
             string requestContent = JsonSerializer.Serialize(new
             {
                 client_order_id = orderRequest.ClientOrderId,
                 product_id = orderRequest.ProductId,
                 side = orderRequest.Side,
-                order_configuration = orderRequest.OrderConfiguration
-            });
+                order_configuration = orderConfiguration
+            }, OutboundJsonOptions);
             
             string jsonResponse = await SendAuthenticatedPostRequestAsync(jwt, fullUrl, requestContent, "Failed to create order.");
             return JsonSerializer.Deserialize<JsonObject>(jsonResponse) ?? new JsonObject();
+        }
+
+        private static object BuildOrderConfigurationPayload(OrderConfigurationDto? orderConfiguration)
+        {
+            if (orderConfiguration?.MarketMarketIoc != null)
+            {
+                return new
+                {
+                    market_market_ioc = new
+                    {
+                        quote_size = string.IsNullOrWhiteSpace(orderConfiguration.MarketMarketIoc.QuoteSize)
+                            ? null
+                            : orderConfiguration.MarketMarketIoc.QuoteSize,
+                        base_size = string.IsNullOrWhiteSpace(orderConfiguration.MarketMarketIoc.BaseSize)
+                            ? null
+                            : orderConfiguration.MarketMarketIoc.BaseSize
+                    }
+                };
+            }
+
+            if (orderConfiguration?.LimitLimitGtc != null)
+            {
+                return new
+                {
+                    limit_limit_gtc = new
+                    {
+                        quote_size = string.IsNullOrWhiteSpace(orderConfiguration.LimitLimitGtc.QuoteSize)
+                            ? null
+                            : orderConfiguration.LimitLimitGtc.QuoteSize,
+                        base_size = string.IsNullOrWhiteSpace(orderConfiguration.LimitLimitGtc.BaseSize)
+                            ? null
+                            : orderConfiguration.LimitLimitGtc.BaseSize,
+                        limit_price = orderConfiguration.LimitLimitGtc.LimitPrice
+                    }
+                };
+            }
+
+            if (orderConfiguration?.LimitLimitGtd != null)
+            {
+                return new
+                {
+                    limit_limit_gtd = new
+                    {
+                        quote_size = string.IsNullOrWhiteSpace(orderConfiguration.LimitLimitGtd.QuoteSize)
+                            ? null
+                            : orderConfiguration.LimitLimitGtd.QuoteSize,
+                        base_size = string.IsNullOrWhiteSpace(orderConfiguration.LimitLimitGtd.BaseSize)
+                            ? null
+                            : orderConfiguration.LimitLimitGtd.BaseSize,
+                        limit_price = orderConfiguration.LimitLimitGtd.LimitPrice,
+                        end_time = orderConfiguration.LimitLimitGtd.EndTime,
+                        post_only = orderConfiguration.LimitLimitGtd.PostOnly
+                    }
+                };
+            }
+
+            return new { };
         }
         
         public async Task<JsonObject> ListOrderFillsAsync(ListOrderFillsRequestDto fillsRequest)

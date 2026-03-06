@@ -1,4 +1,4 @@
-﻿using crypto_bot_api.Models;
+using crypto_bot_api.Models;
 using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations.Schema;
 
@@ -14,6 +14,7 @@ namespace crypto_bot_api.Data
         public DbSet<OpeningTrades> OpeningTrades { get; set; }
         public DbSet<ClosingTrades> ClosingTrades { get; set; }
         public DbSet<ProductInfo> ProductInfo { get; set; }
+        public DbSet<TradeExecution> TradeExecutions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -21,7 +22,7 @@ namespace crypto_bot_api.Data
 
             modelBuilder.Entity<TradeRecords>(entity =>
             {
-                entity.ToTable("Trade_Records", "public");
+                entity.ToTable("Position_Records", "public");
                 entity.HasKey(e => e.position_uuid);
                 
                 // Define columns in the exact order we want
@@ -30,6 +31,7 @@ namespace crypto_bot_api.Data
                 entity.Property(e => e.asset_pair).HasMaxLength(20);
                 entity.Property(e => e.acquired_price).HasPrecision(18, 8);
                 entity.Property(e => e.acquired_quantity).HasPrecision(18, 8);
+                entity.Property(e => e.currency_spent).HasPrecision(18, 8);
                 entity.Property(e => e.total_commissions).HasPrecision(18, 8);
                 entity.Property(e => e.profit_loss).HasPrecision(18, 8);
                 entity.Property(e => e.percentage_return).HasPrecision(18, 8);
@@ -42,7 +44,7 @@ namespace crypto_bot_api.Data
                 // Create the index
                 entity.HasIndex(e => new { e.asset_pair, e.is_position_closed, e.leftover_quantity })
                     .HasFilter("leftover_quantity > 0")
-                    .HasDatabaseName("IX_Trade_Records_asset_pair_is_position_closed_leftover_quantity");
+                    .HasDatabaseName("IX_Position_Records_asset_pair_is_position_closed_leftover_quantity");
             });
 
             modelBuilder.Entity<OpeningTrades>(entity =>
@@ -55,13 +57,14 @@ namespace crypto_bot_api.Data
                 entity.Property(e => e.asset_pair).HasMaxLength(20);
                 entity.Property(e => e.acquired_quantity).HasPrecision(18, 8);
                 entity.Property(e => e.acquired_price).HasPrecision(18, 8);
+                entity.Property(e => e.currency_spent).HasPrecision(18, 8);
                 entity.Property(e => e.commission).HasPrecision(18, 8);
                 entity.Property(e => e.trade_time);
 
                 entity.HasOne<TradeRecords>()
                     .WithMany()
                     .HasForeignKey(e => e.position_uuid)
-                    .HasConstraintName("FK_Opening_Trades_Trade_Records_position_uuid");
+                    .HasConstraintName("FK_Opening_Trades_Position_Records_position_uuid");
             });
 
             modelBuilder.Entity<ClosingTrades>(entity =>
@@ -74,13 +77,14 @@ namespace crypto_bot_api.Data
                 entity.Property(e => e.asset_pair).HasMaxLength(20);
                 entity.Property(e => e.offloaded_quantity).HasPrecision(18, 8);
                 entity.Property(e => e.offloaded_price).HasPrecision(18, 8);
+                entity.Property(e => e.currency_spent).HasPrecision(18, 8);
                 entity.Property(e => e.commission).HasPrecision(18, 8);
                 entity.Property(e => e.trade_time);
 
                 entity.HasOne<TradeRecords>()
                     .WithMany()
                     .HasForeignKey(e => e.position_uuid)
-                    .HasConstraintName("FK_Closing_Trades_Trade_Records_position_uuid");
+                    .HasConstraintName("FK_Closing_Trades_Position_Records_position_uuid");
 
                 entity.HasOne<OpeningTrades>()
                     .WithMany()
@@ -94,10 +98,24 @@ namespace crypto_bot_api.Data
             modelBuilder.Entity<ProductInfo>()
                 .HasIndex(p => p.ProductId)
                 .IsUnique();
+
+            modelBuilder.Entity<TradeExecution>(entity =>
+            {
+                entity.ToTable("Trade_Executions", "public");
+                entity.HasKey(e => e.trade_execution_id);
+
+                entity.Property(e => e.side).HasMaxLength(10);
+                entity.Property(e => e.asset_pair).HasMaxLength(20);
+                entity.Property(e => e.acquired_price).HasPrecision(18, 8);
+                entity.Property(e => e.acquired_quantity).HasPrecision(18, 8);
+                entity.Property(e => e.currency_spent).HasPrecision(18, 8);
+                entity.Property(e => e.commission_paid).HasPrecision(18, 8);
+                entity.Property(e => e.trade_time);
+            });
         }
     }
 
-    [Table("Trade_Records", Schema = "public")]
+    [Table("Position_Records", Schema = "public")]
     public class TradeRecords
     {
         public Guid position_uuid { get; set; }
@@ -105,6 +123,7 @@ namespace crypto_bot_api.Data
         public string asset_pair { get; set; } = string.Empty;
         public decimal acquired_price { get; set; }
         public decimal acquired_quantity { get; set; }
+        public decimal currency_spent { get; set; }
         public decimal total_commissions { get; set; }
         public decimal profit_loss { get; set; }
         public decimal percentage_return { get; set; }
@@ -122,6 +141,7 @@ namespace crypto_bot_api.Data
         public string asset_pair { get; set; } = string.Empty;
         public decimal acquired_quantity { get; set; }
         public decimal acquired_price { get; set; }
+        public decimal currency_spent { get; set; }
         public decimal commission { get; set; }
         public DateTime trade_time { get; set; }
     }
@@ -136,6 +156,7 @@ namespace crypto_bot_api.Data
         public string asset_pair { get; set; } = string.Empty;
         public decimal offloaded_quantity { get; set; }
         public decimal offloaded_price { get; set; }
+        public decimal currency_spent { get; set; }
         public decimal commission { get; set; }
         public DateTime trade_time { get; set; }
     }

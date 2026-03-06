@@ -12,6 +12,7 @@ namespace crypto_bot_api.Tests.Services
     {
         private AppDbContext? _context;
         private IConfiguration? _configuration;
+        private string? _connectionString;
         private Mock<HttpMessageHandler> _mockHttpHandler = null!;
         private HttpClient _httpClient = null!;
         private Mock<ILogger<ProductInfoService>> _mockLogger = null!;
@@ -71,11 +72,16 @@ namespace crypto_bot_api.Tests.Services
             _configuration = builder.Build();
 
             // Get connection string from user secrets
-            var connectionString = _configuration["PostgresLocalDatabaseConnection"];
+            _connectionString = _configuration["PostgresLocalDatabaseConnection"];
+
+            if (string.IsNullOrWhiteSpace(_connectionString))
+            {
+                return;
+            }
             
             // Create DbContext options
             var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseNpgsql(connectionString)
+                .UseNpgsql(_connectionString)
                 .EnableSensitiveDataLogging() // Helpful for debugging
                 .Options;
 
@@ -108,6 +114,7 @@ namespace crypto_bot_api.Tests.Services
         [TestMethod]
         public async Task InitializeAsync_PopulatesDatabase_WithProductInfo()
         {
+            EnsureIntegrationConfigured();
             try
             {
                 // Act
@@ -150,6 +157,7 @@ namespace crypto_bot_api.Tests.Services
         [TestMethod]
         public async Task GetProductInfoAsync_ReturnsCachedData_WhenAvailable()
         {
+            EnsureIntegrationConfigured();
             try
             {
                 // Arrange
@@ -187,6 +195,7 @@ namespace crypto_bot_api.Tests.Services
         [TestMethod]
         public async Task GetProductInfoAsync_RefreshesData_WhenStale()
         {
+            EnsureIntegrationConfigured();
             try
             {
                 // Arrange
@@ -232,6 +241,7 @@ namespace crypto_bot_api.Tests.Services
         [TestMethod]
         public async Task GetProductInfoAsync_HandlesApiFailure_GracefullyWithCachedData()
         {
+            EnsureIntegrationConfigured();
             try
             {
                 // Arrange
@@ -289,6 +299,14 @@ namespace crypto_bot_api.Tests.Services
             }
         }
 
+        private void EnsureIntegrationConfigured()
+        {
+            if (string.IsNullOrWhiteSpace(_connectionString))
+            {
+                Assert.Inconclusive("PostgresLocalDatabaseConnection is not configured for integration tests.");
+            }
+        }
+
         [TestCleanup]
         public void Cleanup()
         {
@@ -297,7 +315,11 @@ namespace crypto_bot_api.Tests.Services
                 _context.Dispose();
                 _context = null;
             }
-            _httpClient.Dispose();
+            
+            if (_httpClient != null)
+            {
+                _httpClient.Dispose();
+            }
         }
     }
 } 

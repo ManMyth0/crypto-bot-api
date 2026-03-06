@@ -6,14 +6,14 @@ Currently an API service that integrates with the Coinbase Advanced Trade API to
 
 ## Features
 
-- Position Management System
+- Optional Position Management System
   - Track open and closed positions
   - Calculate P&L and commission tracking
   - Support for partial position closure
   - Filtered indexes for efficient position queries
   - Optional position tracking for simple trading scenarios
   - Support for "BUY" position type for non-strategic purchases
-- Product Information Management
+- Optional Product Information Management
   - Efficient caching with 24-hour refresh
   - Automatic startup initialization
   - Graceful handling of API failures
@@ -36,6 +36,8 @@ Currently an API service that integrates with the Coinbase Advanced Trade API to
 
 - .NET 9.0 or higher
 - Coinbase Advanced Trade API credentials (API Key ID and Secret)
+  - Sign in to Coinbase and visit the Coinbase Developer Platform API key page: [https://portal.cdp.coinbase.com/projects/api-keys](https://portal.cdp.coinbase.com/projects/api-keys)
+  - Create or select an API key and use the values from **Secret API Key** for `ApiKeyId` and `ApiSecret`
 - PostgreSQL database
 
 ### Configuration
@@ -52,12 +54,22 @@ The API uses user secrets for configuration. You'll need to set up the following
     "Sandbox": {
       "Enabled": false // Explicitly set to false. Change to true for sandbox mode.
     }
+  },
+  "OmsFeature": {
+    "DefaultTrackingMode": "none",
+    "PersistenceProvider": "auto" // auto | database | memory
   }
 }
 ```
 
 1. Replace `YOUR_POSTGRES_DATABASE` and `YOUR_POSTGRES_DATABASE_PASSWORD` with your Postgres credentials.
-2. Replace `YOUR_API_KEY_ID` and `YOUR_API_SECRET` with your Coinbase API credentials.
+2. Replace `YOUR_API_KEY_ID` and `YOUR_API_SECRET` with your Coinbase Advanced API credentials.
+
+OMS ( Order Management System ) persistence notes:
+
+- `auto` (recommended default): uses database when connection string exists, otherwise memory
+- `database`: prefers DB persistence
+- `memory`: in-memory only (does not persist across restart)
 
 ### Sandbox Mode
 
@@ -69,12 +81,14 @@ The API supports Coinbase's sandbox environment for testing purposes. To enable 
 4. The API will automatically switch to use sandbox endpoints (`https://api-sandbox.coinbase.com`)
 
 **Sandbox Limitations:**
+
 - Individual order lookup is not supported
 - Only Accounts and Orders endpoints are available
 - Order management (edit, cancel) endpoints are limited
 - Returns standardized test data rather than real account information
 
 **Testing in Sandbox:**
+
 - Market and limit orders work as expected
 - Validation and error handling can be tested
 - Historical order listing provides test data
@@ -88,24 +102,32 @@ dotnet build    # Compile the project
 dotnet run      # Run the application
 ```
 
-The API will be available at `http://localhost:5294` or whatever your local host port number is.
+The API will be available at `http://localhost:55949` or whatever your local host port number is.
 
 ## API Endpoints
 
 ### Account Endpoints
+
 - `GET /api/CoinbaseAccount/config` - View the current configuration (for debugging)
 - `GET /api/CoinbaseAccount/accounts` - Get all Coinbase accounts
 - `GET /api/CoinbaseAccount/account-details` - Get details for an account with a positive balance
 - `GET /api/CoinbaseAccount/account/{accountId}` - Get details for a specific account
 
 ### Order Endpoints
+
 - `POST /api/CoinbaseOrder/orders` - Create an order with optional position tracking
 - `GET /api/CoinbaseOrder/historical/fills` - Get historical fill information for orders with optional filtering
 - `GET /api/CoinbaseOrder/historical/batch` - Get historical order information with optional filtering
 
+### OMS Settings Endpoints
+
+- `GET /api/oms/settings` - Get the current global OMS tracking mode and active store
+- `POST /api/oms/settings` - Update global OMS tracking mode (`none`, `trades_only`, `positions`)
+
 ## Order Processing
 
 ### Order Lifecycle
+
 1. **Order Creation**: User submits order request
 2. **Validation**: Comprehensive pre-trade validation
 3. **API Submission**: Order sent to Coinbase Advanced Trade API
@@ -114,6 +136,7 @@ The API will be available at `http://localhost:5294` or whatever your local host
 6. **Position Management**: Optional position tracking, decided upon order placement
 
 ### Background Processing
+
 - **Polling Interval**: 5 seconds
 - **Default Timeout**: 30 minutes
 - **GTD Orders**: Respects end_time for timeout calculation
@@ -125,19 +148,27 @@ The API will be available at `http://localhost:5294` or whatever your local host
 The API performs comprehensive validation before submitting orders to Coinbase:
 
 ### Product Status Validation
+
 - Checks if trading is disabled for the product
 - Verifies product status (online/offline/delisted)
 - Validates product-specific restrictions (limit-only, etc.)
 
 ### Order Size Validation
+
 - Validates base size against product's base_increment
 - Ensures order meets minimum funds requirement
 - Checks quote size formatting and validity
-- **For market orders**: Only `quote_size` is required
+- **For market BUY**: `quote_size` is required and `base_size` is rejected
+- **For market SELL**: `base_size` is required and `quote_size` is rejected
+- No automatic `base_size` to `quote_size` conversion is performed
 - **For limit orders**: Either `base_size` OR `quote_size` is required (not both)
+- Exactly one order configuration is allowed per request:
+  - `market_market_ioc` OR `limit_limit_gtc` OR `limit_limit_gtd`
 
 ### Validation Response
+
 The API performs validation before submitting orders and returns a ValidationResult containing:
+
 ```json
 {
     "isValid": true,
@@ -150,6 +181,7 @@ The API performs validation before submitting orders and returns a ValidationRes
 ```
 
 Warnings are provided for:
+
 - Trading disabled or offline products
 - Delisted products
 - Invalid base size increments
@@ -157,7 +189,13 @@ Warnings are provided for:
 - Limit-only product restrictions
 
 ### Position Tracking
+
 The API supports optional position tracking for trade management:
+
+- `tracking_mode`: Optional per-request override (`none`, `trades_only`, `positions`)
+  - `**none**`: place order only, no background monitoring or DB tracking
+  - `**trades_only**`: track only FILLED executions in `Trade_Executions`
+  - `**positions**`: full position opening/closing workflow
 - `position_type`: Optional field that can be "LONG", "SHORT", "OFFLOAD", or "BUY" (case-insensitive)
   - **"LONG"**: Used with BUY orders to open new long positions
   - **"SHORT"**: Used with SELL orders to open new short positions  
@@ -171,24 +209,29 @@ The API supports optional position tracking for trade management:
 
 ### Side & Position Type Combinations
 
-| Side | Position Type | Action | Description |
-|------|---------------|--------|-------------|
-| BUY | LONG | Create new LONG position | Opens a new long position for trading strategy |
-| BUY | BUY | Create new BUY position | Simple purchase not tied to trading strategy |
-| BUY | OFFLOAD | Close SHORT positions | Closes existing short positions (FIFO) |
-| SELL | SHORT | Create new SHORT position | Opens a new short position for trading strategy |
-| SELL | OFFLOAD | Close LONG positions | Closes existing long positions (FIFO) |
-| BUY / SELL | null / omitted | No position tracking | Simple trading without position management |
+
+| Side       | Position Type  | Action                    | Description                                     |
+| ---------- | -------------- | ------------------------- | ----------------------------------------------- |
+| BUY        | LONG           | Create new LONG position  | Opens a new long position for trading strategy  |
+| BUY        | BUY            | Create new BUY position   | Simple purchase not tied to trading strategy    |
+| BUY        | OFFLOAD        | Close SHORT positions     | Closes existing short positions (FIFO)          |
+| SELL       | SHORT          | Create new SHORT position | Opens a new short position for trading strategy |
+| SELL       | OFFLOAD        | Close LONG positions      | Closes existing long positions (FIFO)           |
+| BUY / SELL | null / omitted | No position tracking      | Simple trading without position management      |
+
 
 ## Order Request Format
 
 ### Simple Trading (No Position Management)
-To perform simple trades without position tracking, omit the `position_type` field:
+
+To perform simple trades without position tracking, set `tracking_mode` to `none`:
+
 ```json
 {
     "client_order_id": "optional-unique-id",
     "product_id": "BTC-USD",
     "side": "BUY",
+    "tracking_mode": "none",
     "order_configuration": {
         "market_market_ioc": {
             "quote_size": "20000"
@@ -198,18 +241,21 @@ To perform simple trades without position tracking, omit the `position_type` fie
 ```
 
 ### Position-Managed Trading
+
 For trades with position tracking and management:
+
 ```json
 {
     "client_order_id": "optional-unique-id", // Auto-generated through the GenerateCoinbaseClientOrderId Utility
     "product_id": "BTC-USD",
     "side": "BUY",  // or "SELL"
+    "tracking_mode": "positions", // Optional override: none | trades_only | positions
     "position_type": "LONG",  // "LONG", "SHORT", "OFFLOAD", or "BUY" - Optional for position tracking, is case insensitive
     "position_id": "optional-uuid", // Currently unused in the API implementation
     "order_configuration": {
         "market_market_ioc": {
-            // For market orders, only quote_size is required
-            "quote_size": "20000"    // Required: Amount to spend in quote currency (e.g., USD)
+            // For market BUY: quote_size is required
+            "quote_size": "20000"   // Amount to spend in quote currency (e.g., USD)
         }
         // OR for limit orders (GTC - Good Till Canceled):
         "limit_limit_gtc": {
@@ -225,34 +271,51 @@ For trades with position tracking and management:
 }
 ```
 
+Market SELL example:
+
+```json
+{
+    "client_order_id": "optional-unique-id",
+    "product_id": "BTC-USD",
+    "side": "SELL",
+    "tracking_mode": "positions",
+    "position_type": "OFFLOAD",
+    "order_configuration": {
+        "market_market_ioc": {
+            "base_size": "0.001"
+        }
+    }
+}
+```
+
 ## Database Schema
 
 ### Position Management Tables
 
-- `Trade_Records` - Tracks overall position status and P&L
+- `Position_Records` - Tracks overall position status and P&L
   - UUID-based position tracking (`position_uuid`)
   - Position types: "LONG", "SHORT", "OFFLOAD", "BUY" (max 10 chars)
   - Asset pairs (max 20 chars)
-  - Decimal(18,8) precision for all monetary values
+  - Decimal(18,8) precision for all monetary values, including `currency_spent`
   - Filtered indexes for efficient open position queries
   - Automatic timestamp generation (`record_opened_at`)
-
 - `Opening_Trades` - Initial position establishment
-  - Links to Trade_Records via `position_uuid`
+  - Links to Position_Records via `position_uuid`
   - Side field supports: "BUY", "SELL", "LONG", "SHORT", "OFFLOAD", "BUY" (max 10 chars)
-  - Tracks entry price, quantity, and commission
+  - Tracks entry price, acquired quantity, `currency_spent`, and commission
   - Trade ID from Coinbase (max 255 chars)
-
 - `Closing_Trades` - Position closure tracking
-  - Links to both Trade_Records and Opening_Trades
+  - Links to both Position_Records and Opening_Trades
   - Side field always "BUY" or "SELL" (max 10 chars)
   - Supports partial position closure
-  - Tracks offloaded quantity, price, and commission
+  - Tracks offloaded quantity, offloaded price, `currency_spent`, and commission
+- `Trade_Executions` - Filled execution journal for `trades_only` mode
+  - Stores side, asset pair, acquired price/quantity, `currency_spent`, commission, and trade time
+- `oms_runtime_state` - Persists global OMS tracking mode across restarts
 
 ### Product Information Table
 
 - `ProductInfo` - Stores detailed configuration and trading parameters for each asset-pair available on Coinbase. 
-  
   #### Which help us with:
   - Unique indexing on ProductId for fast lookups
   - Storing trading status and restrictions
@@ -262,6 +325,7 @@ For trades with position tracking and management:
   - Maintaining product status and trading flags
 
 Example asset-pair:
+
 ```json
 {
     "id": "BTC-USD",
@@ -286,13 +350,29 @@ Example asset-pair:
 ```
 
 ## Supported Order Types
+
 - `limit_limit_gtd` - Good Till Date limit orders (GTD)
 - `limit_limit_gtc` - Good Till Canceled limit orders (GTC)
 - `market_market_ioc` - Immediate-or-Cancel market orders (IOC)
 
+## Testing
+
+Tests now run from a dedicated test project:
+
+```bash
+dotnet test "crypto-bot-api.Tests/crypto-bot-api.Tests.csproj" -c Release
+```
+
+Run a focused class:
+
+```bash
+dotnet test "crypto-bot-api.Tests/crypto-bot-api.Tests.csproj" --filter "FullyQualifiedName~OrderValidationServiceTests"
+```
+
 ## Error Handling & Reliability
 
 ### Error Handling Strategy
+
 - **Validation Errors**: Return detailed validation results instead of failing
 - **API Errors**: Automatic retry with exponential backoff (3 attempts)
 - **Timeout Handling**: Configurable timeouts with proper cancellation
@@ -300,6 +380,7 @@ Example asset-pair:
 - **Graceful Degradation**: Continues operation even if some services fail
 
 ### Rate Limiting
+
 - **Automatic Rate Limiting**: Built-in rate limiting for Coinbase API calls
 - **Exponential Backoff**: Intelligent retry logic for failed requests
 - **Request Queuing**: Proper request queuing to respect API limits
@@ -309,6 +390,7 @@ Example asset-pair:
 - C#
 - .NET 9.0
 - Testing Framework:
+  - Dedicated test project: `crypto-bot-api.Tests`
   - Moq (4.20.72) for mocking
   - Microsoft.NET.Test.Sdk (17.12.0)
   - MSTest.TestAdapter/Framework (3.6.4)
@@ -327,3 +409,4 @@ Example asset-pair:
 - Documentation:
   - Swashbuckle.AspNetCore (9.0.3)
   - Microsoft.AspNetCore.OpenApi (9.0.4)
+

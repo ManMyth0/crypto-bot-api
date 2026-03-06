@@ -11,13 +11,16 @@ namespace crypto_bot_api.Services
     public class OrderValidationService : IOrderValidationService
     {
         private readonly IProductInfoService _productInfoService;
+        private readonly IOmsFeatureGateService _omsFeatureGate;
         private readonly ILogger<OrderValidationService> _logger;
 
         public OrderValidationService(
             IProductInfoService productInfoService,
+            IOmsFeatureGateService omsFeatureGate,
             ILogger<OrderValidationService> logger)
         {
             _productInfoService = productInfoService;
+            _omsFeatureGate = omsFeatureGate;
             _logger = logger;
         }
 
@@ -35,11 +38,123 @@ namespace crypto_bot_api.Services
                 return result;
             }
 
-            if (string.IsNullOrEmpty(orderRequest.ProductId))
+            var trackingMode = await _omsFeatureGate.ResolveTrackingModeAsync(orderRequest.TrackingMode);
+            _logger.LogInformation("Validating order for {ProductId} under tracking mode {TrackingMode}", orderRequest.ProductId, trackingMode);
+
+            if (string.IsNullOrWhiteSpace(orderRequest.ProductId))
             {
                 result.IsValid = false;
                 result.Warnings.Add("ProductId is required");
                 return result;
+            }
+
+            if (string.IsNullOrWhiteSpace(orderRequest.Side))
+            {
+                result.IsValid = false;
+                result.Warnings.Add("Side is required");
+                return result;
+            }
+
+            var normalizedSide = orderRequest.Side.Trim().ToUpperInvariant();
+            if (normalizedSide is not ("BUY" or "SELL"))
+            {
+                result.IsValid = false;
+                result.Warnings.Add("Side must be BUY or SELL");
+                return result;
+            }
+
+            if (orderRequest.OrderConfiguration == null)
+            {
+                result.IsValid = false;
+                result.Warnings.Add("OrderConfiguration is required");
+                return result;
+            }
+
+            var orderTypeCount =
+                (orderRequest.OrderConfiguration.MarketMarketIoc != null ? 1 : 0) +
+                (orderRequest.OrderConfiguration.LimitLimitGtc != null ? 1 : 0) +
+                (orderRequest.OrderConfiguration.LimitLimitGtd != null ? 1 : 0);
+
+            if (orderTypeCount != 1)
+            {
+                result.IsValid = false;
+                result.Warnings.Add("Exactly one order configuration must be provided: market_market_ioc, limit_limit_gtc, or limit_limit_gtd");
+                return result;
+            }
+
+            string? baseSize;
+            string? quoteSize;
+            bool isMarketOrder;
+
+            if (orderRequest.OrderConfiguration.LimitLimitGtc != null)
+            {
+                baseSize = orderRequest.OrderConfiguration.LimitLimitGtc.BaseSize;
+                quoteSize = orderRequest.OrderConfiguration.LimitLimitGtc.QuoteSize;
+                isMarketOrder = false;
+            }
+            else if (orderRequest.OrderConfiguration.LimitLimitGtd != null)
+            {
+                baseSize = orderRequest.OrderConfiguration.LimitLimitGtd.BaseSize;
+                quoteSize = orderRequest.OrderConfiguration.LimitLimitGtd.QuoteSize;
+                isMarketOrder = false;
+            }
+            else
+            {
+                baseSize = orderRequest.OrderConfiguration.MarketMarketIoc!.BaseSize;
+                quoteSize = orderRequest.OrderConfiguration.MarketMarketIoc.QuoteSize;
+                isMarketOrder = true;
+            }
+
+            if (isMarketOrder)
+            {
+                if (normalizedSide == "BUY")
+                {
+                    if (string.IsNullOrWhiteSpace(quoteSize))
+                    {
+                        result.Warnings.Add("QuoteSize is required for market BUY orders");
+                        result.IsValid = false;
+                        return result;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(baseSize))
+                    {
+                        result.Warnings.Add("BaseSize is not supported for market BUY orders. Use QuoteSize.");
+                        result.IsValid = false;
+                        return result;
+                    }
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(baseSize))
+                    {
+                        result.Warnings.Add("BaseSize is required for market SELL orders");
+                        result.IsValid = false;
+                        return result;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(quoteSize))
+                    {
+                        result.Warnings.Add("QuoteSize is not supported for market SELL orders. Use BaseSize.");
+                        result.IsValid = false;
+                        return result;
+                    }
+                }
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(baseSize) && string.IsNullOrWhiteSpace(quoteSize))
+                {
+                    result.Warnings.Add("Either BaseSize or QuoteSize is required for limit orders");
+                    result.IsValid = false;
+                    return result;
+                }
+
+                if (!string.IsNullOrWhiteSpace(baseSize) && !string.IsNullOrWhiteSpace(quoteSize))
+                {
+                    result.Warnings.Add("Only one of BaseSize or QuoteSize should be provided for limit orders, not both");
+                    result.IsValid = false;
+                    return result;
+                }
             }
 
             var productInfo = await _productInfoService.GetProductInfoAsync(orderRequest.ProductId);
@@ -54,85 +169,28 @@ namespace crypto_bot_api.Services
             result.Status = productInfo.Status;
             result.TradingDisabled = productInfo.TradingDisabled;
 
-            // Check trading status
-            if (productInfo.TradingDisabled || productInfo.Status?.ToLower() == "offline")
+            if (productInfo.TradingDisabled || productInfo.Status?.ToLowerInvariant() == "offline")
             {
                 result.Warnings.Add($"Trading may be disabled for {orderRequest.ProductId} (Status: {productInfo.Status}, TradingDisabled: {productInfo.TradingDisabled})");
                 result.IsValid = false;
             }
 
-            if (productInfo.Status?.ToLower() == "delisted")
+            if (productInfo.Status?.ToLowerInvariant() == "delisted")
             {
                 result.Warnings.Add($"Product {orderRequest.ProductId} appears to be delisted");
                 result.IsValid = false;
             }
 
-            // Get order size from configuration
-            string? baseSize = null;
-            string? quoteSize = null;
-            bool isMarketOrder = false;
-
-            if (orderRequest.OrderConfiguration?.LimitLimitGtc != null)
+            if (isMarketOrder && productInfo.LimitOnly)
             {
-                baseSize = orderRequest.OrderConfiguration.LimitLimitGtc.BaseSize;
-                quoteSize = orderRequest.OrderConfiguration.LimitLimitGtc.QuoteSize;
-            }
-            else if (orderRequest.OrderConfiguration?.LimitLimitGtd != null)
-            {
-                baseSize = orderRequest.OrderConfiguration.LimitLimitGtd.BaseSize;
-                quoteSize = orderRequest.OrderConfiguration.LimitLimitGtd.QuoteSize;
-            }
-            else if (orderRequest.OrderConfiguration?.MarketMarketIoc != null)
-            {
-                if (productInfo.LimitOnly)
-                {
-                    result.Warnings.Add($"Product {orderRequest.ProductId} accepts limit orders only");
-                    result.IsValid = false;
-                }
-                baseSize = orderRequest.OrderConfiguration.MarketMarketIoc.BaseSize;
-                quoteSize = orderRequest.OrderConfiguration.MarketMarketIoc.QuoteSize;
-                isMarketOrder = true;
-            }
-            else
-            {
-                result.Warnings.Add("Invalid order configuration");
+                result.Warnings.Add($"Product {orderRequest.ProductId} accepts limit orders only");
                 result.IsValid = false;
-                return result;
             }
 
-            // For market orders, only quote_size is required
-            if (isMarketOrder)
-            {
-                if (string.IsNullOrEmpty(quoteSize))
-                {
-                    result.Warnings.Add("QuoteSize is required for market orders");
-                    result.IsValid = false;
-                    return result;
-                }
-            }
-            // For limit orders, either base_size OR quote_size is required (not both)
-            else
-            {
-                if (string.IsNullOrEmpty(baseSize) && string.IsNullOrEmpty(quoteSize))
-                {
-                    result.Warnings.Add("Either BaseSize or QuoteSize is required for limit orders");
-                    result.IsValid = false;
-                    return result;
-                }
-                if (!string.IsNullOrEmpty(baseSize) && !string.IsNullOrEmpty(quoteSize))
-                {
-                    result.Warnings.Add("Only one of BaseSize or QuoteSize should be provided for limit orders, not both");
-                    result.IsValid = false;
-                    return result;
-                }
-            }
-
-            // Validate the fields that are actually provided
-            if (!string.IsNullOrEmpty(baseSize))
+            if (!string.IsNullOrWhiteSpace(baseSize))
             {
                 if (decimal.TryParse(baseSize, out decimal baseSizeValue))
                 {
-                    // Check base_size increment
                     var remainder = baseSizeValue % productInfo.BaseIncrement;
                     if (remainder != 0)
                     {
@@ -147,11 +205,10 @@ namespace crypto_bot_api.Services
                 }
             }
 
-            if (!string.IsNullOrEmpty(quoteSize))
+            if (!string.IsNullOrWhiteSpace(quoteSize))
             {
                 if (decimal.TryParse(quoteSize, out decimal quoteSizeValue))
                 {
-                    // Check minimum funds requirement
                     if (quoteSizeValue < productInfo.MinMarketFunds)
                     {
                         result.Warnings.Add($"Order value {quoteSizeValue} is below minimum {productInfo.MinMarketFunds}");
@@ -165,7 +222,7 @@ namespace crypto_bot_api.Services
                 }
             }
 
-            _logger.LogInformation("Order validation completed for {ProductId} with {WarningCount} warnings", 
+            _logger.LogInformation("Order validation completed for {ProductId} with {WarningCount} warnings",
                 orderRequest.ProductId, result.Warnings.Count);
 
             return result;

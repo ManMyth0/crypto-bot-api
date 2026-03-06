@@ -13,26 +13,26 @@ namespace crypto_bot_api.Controllers
     {
         private readonly ICoinbaseOrderApiClient _coinbaseOrderClient;
         private readonly IAssembleOrderDetailsService _assembleOrderDetails;
-        private readonly IPositionManagementService _positionManager;
         private readonly IOrderValidationService _orderValidation;
         private readonly IOrderMonitoringService _orderMonitoringService;
+        private readonly IOmsFeatureGateService _omsFeatureGateService;
         private readonly ILogger<CoinbaseOrderController> _logger;
         private readonly IServiceScopeFactory _serviceScopeFactory;
         
         public CoinbaseOrderController(
             ICoinbaseOrderApiClient coinbaseOrderClient,
             IAssembleOrderDetailsService assembleOrderDetails,
-            IPositionManagementService positionManager,
             IOrderValidationService orderValidation,
             IOrderMonitoringService orderMonitoringService,
+            IOmsFeatureGateService omsFeatureGateService,
             ILogger<CoinbaseOrderController> logger,
             IServiceScopeFactory serviceScopeFactory)
         {
             _coinbaseOrderClient = coinbaseOrderClient;
             _assembleOrderDetails = assembleOrderDetails;
-            _positionManager = positionManager;
             _orderValidation = orderValidation;
             _orderMonitoringService = orderMonitoringService;
+            _omsFeatureGateService = omsFeatureGateService;
             _logger = logger;
             _serviceScopeFactory = serviceScopeFactory;
         }
@@ -80,6 +80,8 @@ namespace crypto_bot_api.Controllers
                 
                 // Log the full response structure to understand the format
                 _logger.LogInformation("Full Coinbase response: {Response}", result?.ToJsonString() ?? "NULL");
+                var effectiveTrackingMode = await _omsFeatureGateService.ResolveTrackingModeAsync(orderRequest.TrackingMode);
+                _logger.LogInformation("Effective tracking mode for order request: {TrackingMode}", effectiveTrackingMode);
 
                 // Extract order ID from the response
                 var orderId = result?["order_id"]?.ToString();
@@ -104,7 +106,7 @@ namespace crypto_bot_api.Controllers
                     }
                 }
 
-                if (!string.IsNullOrEmpty(orderId))
+                if (!string.IsNullOrEmpty(orderId) && effectiveTrackingMode != TrackingModes.None)
                 {
                     _logger.LogInformation("=== STARTING BACKGROUND MONITORING ===");
                     _logger.LogInformation("Order {OrderId} created successfully, starting monitoring in background", orderId);
@@ -118,6 +120,7 @@ namespace crypto_bot_api.Controllers
                         using var scope = _serviceScopeFactory.CreateScope();
                         var orderMonitoringService = scope.ServiceProvider.GetRequiredService<IOrderMonitoringService>();
                         var positionManager = scope.ServiceProvider.GetRequiredService<IPositionManagementService>();
+                        var tradeExecutionService = scope.ServiceProvider.GetRequiredService<ITradeExecutionService>();
                         
                         try
                         {
@@ -130,8 +133,8 @@ namespace crypto_bot_api.Controllers
                             {
                                 _logger.LogInformation("Order {OrderId} completed with status: {Status}", orderId, finalizedDetails.Status);
                                 
-                                // Handle position management based on order status and type
-                                if (string.IsNullOrEmpty(orderRequest.PositionType))
+                                // Position mode requires position_type for open/close tracking.
+                                if (effectiveTrackingMode == TrackingModes.Positions && string.IsNullOrEmpty(orderRequest.PositionType))
                                 {
                                     _logger.LogInformation("Order {OrderId} completed with status {Status}, position management skipped (no position_type provided)", orderId, finalizedDetails.Status);
                                     return;
@@ -142,6 +145,15 @@ namespace crypto_bot_api.Controllers
                                     _logger.LogInformation("Order {OrderId} is FILLED with Trade_Type: {TradeType}", orderId, finalizedDetails.Trade_Type);
                                     try
                                     {
+                                        if (effectiveTrackingMode == TrackingModes.TradesOnly)
+                                        {
+                                            await tradeExecutionService.RecordFilledExecutionAsync(
+                                                finalizedDetails,
+                                                orderRequest.ClientOrderId);
+                                            _logger.LogInformation("Stored FILLED execution only for order {OrderId} (trades_only mode)", orderId);
+                                            return;
+                                        }
+
                                         if (finalizedDetails.Trade_Type == "BUY")
                                         {
                                             var originalPositionType = orderRequest.PositionType?.ToUpperInvariant();
@@ -211,12 +223,12 @@ namespace crypto_bot_api.Controllers
                                     }
                                     catch (Exception ex)
                                     {
-                                        _logger.LogError(ex, "Error managing position for order {OrderId}", orderId);
+                                        _logger.LogError(ex, "Error processing post-fill tracking for order {OrderId} in mode {TrackingMode}", orderId, effectiveTrackingMode);
                                     }
                                 }
                                 else
                                 {
-                                    _logger.LogInformation("Order {OrderId} completed with status {Status}, no position management needed", orderId, finalizedDetails.Status);
+                                    _logger.LogInformation("Order {OrderId} completed with status {Status}; no post-fill tracking action needed for mode {TrackingMode}", orderId, finalizedDetails.Status, effectiveTrackingMode);
                                 }
                             }
                             else
@@ -242,6 +254,10 @@ namespace crypto_bot_api.Controllers
                     
                     _logger.LogInformation("Background monitoring task started for order {OrderId}", orderId);
                 }
+                else if (effectiveTrackingMode == TrackingModes.None)
+                {
+                    _logger.LogInformation("Tracking mode NONE. Skipping background monitoring and all database tracking for this order.");
+                }
                 else
                 {
                     _logger.LogWarning("No order ID found in response. Cannot start monitoring.");
@@ -254,6 +270,7 @@ namespace crypto_bot_api.Controllers
                     Order = result ?? new(),
                     ValidationResult = validation,
                     PositionType = orderRequest.PositionType ?? string.Empty,
+                    TrackingMode = effectiveTrackingMode,
                     ClientOrderId = orderRequest.ClientOrderId ?? string.Empty
                 };
                 

@@ -64,3 +64,6 @@ TestResults/
 *.coverage
 *.coveragexml
 **/bin/**/TestResults/
+
+# Cursor Overveiw
+cursor.md

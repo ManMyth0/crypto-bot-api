@@ -15,9 +15,9 @@ namespace crypto_bot_api.Tests.Services
     {
         private Mock<ICoinbaseOrderApiClient> _mockCoinbaseOrderClient = null!;
         private Mock<IAssembleOrderDetailsService> _mockAssembleOrderDetails = null!;
-        private Mock<IPositionManagementService> _mockPositionManager = null!;
         private Mock<IOrderValidationService> _mockOrderValidation = null!;
         private Mock<IOrderMonitoringService> _mockOrderMonitoringService = null!;
+        private Mock<IOmsFeatureGateService> _mockOmsFeatureGateService = null!;
         private Mock<ILogger<CoinbaseOrderController>> _mockLogger = null!;
         private Mock<IServiceScopeFactory> _mockServiceScopeFactory = null!;
         private Mock<IServiceScope> _mockServiceScope = null!;
@@ -29,9 +29,9 @@ namespace crypto_bot_api.Tests.Services
         {
             _mockCoinbaseOrderClient = new Mock<ICoinbaseOrderApiClient>();
             _mockAssembleOrderDetails = new Mock<IAssembleOrderDetailsService>();
-            _mockPositionManager = new Mock<IPositionManagementService>();
             _mockOrderValidation = new Mock<IOrderValidationService>();
             _mockOrderMonitoringService = new Mock<IOrderMonitoringService>();
+            _mockOmsFeatureGateService = new Mock<IOmsFeatureGateService>();
             _mockLogger = new Mock<ILogger<CoinbaseOrderController>>();
             _mockServiceScopeFactory = new Mock<IServiceScopeFactory>();
             _mockServiceScope = new Mock<IServiceScope>();
@@ -40,13 +40,15 @@ namespace crypto_bot_api.Tests.Services
             _mockServiceScopeFactory.Setup(x => x.CreateScope()).Returns(_mockServiceScope.Object);
             _mockServiceScope.Setup(x => x.ServiceProvider).Returns(_mockServiceProvider.Object);
             _mockServiceScope.Setup(x => x.Dispose());
+            _mockOmsFeatureGateService.Setup(x => x.ResolveTrackingModeAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(TrackingModes.None);
 
             _controller = new CoinbaseOrderController(
                 _mockCoinbaseOrderClient.Object,
                 _mockAssembleOrderDetails.Object,
-                _mockPositionManager.Object,
                 _mockOrderValidation.Object,
                 _mockOrderMonitoringService.Object,
+                _mockOmsFeatureGateService.Object,
                 _mockLogger.Object,
                 _mockServiceScopeFactory.Object
             );

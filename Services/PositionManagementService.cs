@@ -38,6 +38,7 @@ namespace crypto_bot_api.Services
                 throw new ArgumentException("Commissions are required", nameof(orderDetails));
 
             // Create new position record
+            var currencySpent = orderDetails.Currency_Spent ?? (orderDetails.Acquired_Price.Value * orderDetails.Acquired_Quantity.Value);
             var position = new TradeRecords
             {
                 position_uuid = Guid.NewGuid(),
@@ -47,6 +48,7 @@ namespace crypto_bot_api.Services
                 asset_pair = orderDetails.Asset_Pair,
                 acquired_price = orderDetails.Acquired_Price.Value,
                 acquired_quantity = orderDetails.Acquired_Quantity.Value,
+                currency_spent = currencySpent,
                 total_commissions = orderDetails.Commissions.Value,
                 profit_loss = 0m,
                 percentage_return = 0m,
@@ -65,6 +67,7 @@ namespace crypto_bot_api.Services
                 asset_pair = orderDetails.Asset_Pair,
                 acquired_quantity = orderDetails.Acquired_Quantity.Value,
                 acquired_price = orderDetails.Acquired_Price.Value,
+                currency_spent = currencySpent,
                 commission = orderDetails.Commissions.Value,
                 trade_time = orderDetails.Acquired_Time ?? DateTime.UtcNow
             };
@@ -112,6 +115,7 @@ namespace crypto_bot_api.Services
                 throw new InvalidOperationException($"Opening trade for position {positionId} not found");
 
             // Create closing trade record
+            var currencySpent = orderDetails.Currency_Spent ?? (orderDetails.Acquired_Price.Value * orderDetails.Acquired_Quantity.Value);
             var closingTrade = new ClosingTrades
             {
                 trade_id = orderDetails.Trade_Id ?? throw new ArgumentException("Trade ID is required", nameof(orderDetails)),
@@ -121,12 +125,14 @@ namespace crypto_bot_api.Services
                 asset_pair = orderDetails.Asset_Pair,
                 offloaded_quantity = orderDetails.Acquired_Quantity.Value,
                 offloaded_price = orderDetails.Acquired_Price.Value,
+                currency_spent = currencySpent,
                 commission = orderDetails.Commissions.Value,
                 trade_time = orderDetails.Acquired_Time ?? DateTime.UtcNow
             };
 
             // Update position
             position.leftover_quantity -= orderDetails.Acquired_Quantity.Value;
+            position.currency_spent += currencySpent;
             position.total_commissions += orderDetails.Commissions.Value;
             
             // Calculate P&L and returns
@@ -195,6 +201,7 @@ namespace crypto_bot_api.Services
             string expectedPositionType = positionTypeToClose;
             
             decimal remainingQuantityToClose = orderDetails.Acquired_Quantity.Value;
+            var totalCurrencySpent = orderDetails.Currency_Spent ?? (orderDetails.Acquired_Price.Value * orderDetails.Acquired_Quantity.Value);
             TradeRecords? lastUpdatedPosition = null;
             
             // Start a transaction for the entire cascading operation
@@ -235,12 +242,14 @@ namespace crypto_bot_api.Services
                         asset_pair = orderDetails.Asset_Pair,
                         offloaded_quantity = quantityToCloseFromThisPosition,
                         offloaded_price = orderDetails.Acquired_Price.Value,
+                        currency_spent = totalCurrencySpent * (quantityToCloseFromThisPosition / orderDetails.Acquired_Quantity.Value),
                         commission = orderDetails.Commissions.Value * (quantityToCloseFromThisPosition / orderDetails.Acquired_Quantity.Value), // Proportional commission
                         trade_time = orderDetails.Acquired_Time ?? DateTime.UtcNow
                     };
 
                     // Update position
                     position.leftover_quantity -= quantityToCloseFromThisPosition;
+                    position.currency_spent += closingTrade.currency_spent;
                     position.total_commissions += closingTrade.commission;
                     
                     // Calculate P&L for this partial closure

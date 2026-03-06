@@ -21,6 +21,10 @@ namespace crypto_bot_api.Models.DTOs.Orders
         [RegularExpression("(?i)^(LONG|SHORT|OFFLOAD|BUY)$")]
         public string? PositionType { get; set; }
 
+        [JsonPropertyName("tracking_mode")]
+        [RegularExpression("(?i)^(none|trades_only|positions)$")]
+        public string? TrackingMode { get; set; }
+
         [JsonPropertyName("order_configuration")]
         [Required]
         public OrderConfigurationDto? OrderConfiguration { get; set; }
@@ -29,6 +33,7 @@ namespace crypto_bot_api.Models.DTOs.Orders
         public Guid? PositionId { get; set; }
 
         public string GetNormalizedPositionType() => PositionType?.ToUpperInvariant() ?? string.Empty;
+        public string GetNormalizedTrackingMode() => TrackingMode?.Trim().ToLowerInvariant() ?? string.Empty;
     }
 
     public class OrderConfigurationDto
@@ -54,9 +59,6 @@ namespace crypto_bot_api.Models.DTOs.Orders
         [JsonPropertyName("limit_price")]
         [Required]
         public string? LimitPrice { get; set; }
-
-        [JsonPropertyName("rfq_disabled")]
-        public bool RfqDisabled { get; set; } = true;
     }
 
     public class LimitLimitGtdDto

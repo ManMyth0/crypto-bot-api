@@ -9,6 +9,7 @@ namespace crypto_bot_api.Tests.Services
     public class OrderValidationServiceTests
     {
         private Mock<IProductInfoService> _mockProductInfoService = null!;
+        private Mock<IOmsFeatureGateService> _mockOmsFeatureGateService = null!;
         private Mock<ILogger<OrderValidationService>> _mockLogger = null!;
         private OrderValidationService _service = null!;
 
@@ -16,8 +17,11 @@ namespace crypto_bot_api.Tests.Services
         public void Setup()
         {
             _mockProductInfoService = new Mock<IProductInfoService>();
+            _mockOmsFeatureGateService = new Mock<IOmsFeatureGateService>();
             _mockLogger = new Mock<ILogger<OrderValidationService>>();
-            _service = new OrderValidationService(_mockProductInfoService.Object, _mockLogger.Object);
+            _mockOmsFeatureGateService.Setup(x => x.ResolveTrackingModeAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(TrackingModes.Positions);
+            _service = new OrderValidationService(_mockProductInfoService.Object, _mockOmsFeatureGateService.Object, _mockLogger.Object);
         }
 
         private static CreateOrderRequestDto CreateLimitOrderRequest(string productId, string baseSize, string quoteSize, string limitPrice)
@@ -40,7 +44,7 @@ namespace crypto_bot_api.Tests.Services
             };
         }
 
-        private static CreateOrderRequestDto CreateMarketOrderRequest(string productId, string baseSize, string quoteSize)
+        private static CreateOrderRequestDto CreateMarketOrderRequest(string productId, string? baseSize, string? quoteSize)
         {
             return new CreateOrderRequestDto
             {
@@ -53,8 +57,7 @@ namespace crypto_bot_api.Tests.Services
                     MarketMarketIoc = new MarketMarketIocConfig
                     {
                         BaseSize = baseSize,
-                        QuoteSize = quoteSize,
-                        RfqDisabled = true
+                        QuoteSize = quoteSize
                     }
                 }
             };
@@ -91,8 +94,8 @@ namespace crypto_bot_api.Tests.Services
             Assert.IsFalse(result.IsValid); // Should be invalid because both sizes are provided
             Assert.AreEqual(1, result.Warnings.Count); // Should have error about providing both sizes
             Assert.IsTrue(result.Warnings.Any(w => w.Contains("Only one of BaseSize or QuoteSize should be provided")));
-            Assert.AreEqual("BTC-USD", result.ProductId);
-            Assert.AreEqual("online", result.Status);
+            Assert.IsNull(result.ProductId);
+            Assert.IsNull(result.Status);
             Assert.IsFalse(result.TradingDisabled);
         }
 
@@ -103,7 +106,7 @@ namespace crypto_bot_api.Tests.Services
             var orderRequest = CreateLimitOrderRequest(
                 productId: "INVALID-PAIR",
                 baseSize: "0.001",
-                quoteSize: "50.00",
+                quoteSize: "",
                 limitPrice: "50000.00"
             );
 
@@ -125,7 +128,7 @@ namespace crypto_bot_api.Tests.Services
             var orderRequest = CreateLimitOrderRequest(
                 productId: "BTC-USD",
                 baseSize: "0.001",
-                quoteSize: "50.00",
+                quoteSize: "",
                 limitPrice: "50000.00"
             );
 
@@ -240,7 +243,7 @@ namespace crypto_bot_api.Tests.Services
             var orderRequest = CreateLimitOrderRequest(
                 productId: "BTC-USD",
                 baseSize: "0.001",
-                quoteSize: "50.00",
+                quoteSize: "",
                 limitPrice: "50000.00"
             );
 
@@ -271,7 +274,7 @@ namespace crypto_bot_api.Tests.Services
             // Arrange
             var orderRequest = CreateMarketOrderRequest(
                 productId: "BTC-USD",
-                baseSize: "0.001",
+                baseSize: null,
                 quoteSize: "50.00"
             );
 
@@ -626,6 +629,88 @@ namespace crypto_bot_api.Tests.Services
             // Assert
             Assert.IsFalse(result.IsValid);
             Assert.IsTrue(result.Warnings.Any(w => w.Contains("QuoteSize is required")));
+        }
+
+        [TestMethod]
+        public async Task ValidateOrderAsync_MarketBuy_WithBaseSizeProvided_ReturnsWarning()
+        {
+            // Arrange
+            var orderRequest = new CreateOrderRequestDto
+            {
+                ProductId = "BTC-USD",
+                Side = "BUY",
+                PositionType = "LONG",
+                ClientOrderId = Guid.NewGuid().ToString(),
+                OrderConfiguration = new OrderConfigurationDto
+                {
+                    MarketMarketIoc = new MarketMarketIocConfig
+                    {
+                        BaseSize = "0.001",
+                        QuoteSize = "50.00"
+                    }
+                }
+            };
+
+            _mockProductInfoService.Setup(x => x.GetProductInfoAsync("BTC-USD"))
+                .ReturnsAsync(new ProductInfo
+                {
+                    ProductId = "BTC-USD",
+                    BaseIncrement = 0.00001m,
+                    MinMarketFunds = 10m,
+                    Status = "online",
+                    StatusMessage = "",
+                    DisplayName = "BTC/USD",
+                    HighBidLimitPercentage = "",
+                    TradingDisabled = false
+                });
+
+            // Act
+            var result = await _service.ValidateOrderAsync(orderRequest);
+
+            // Assert
+            Assert.IsFalse(result.IsValid);
+            Assert.IsTrue(result.Warnings.Any(w => w.Contains("BaseSize is not supported for market BUY orders")));
+        }
+
+        [TestMethod]
+        public async Task ValidateOrderAsync_MarketSell_WithQuoteSizeProvided_ReturnsWarning()
+        {
+            // Arrange
+            var orderRequest = new CreateOrderRequestDto
+            {
+                ProductId = "BTC-USD",
+                Side = "SELL",
+                PositionType = "SHORT",
+                ClientOrderId = Guid.NewGuid().ToString(),
+                OrderConfiguration = new OrderConfigurationDto
+                {
+                    MarketMarketIoc = new MarketMarketIocConfig
+                    {
+                        BaseSize = "0.001",
+                        QuoteSize = "50.00"
+                    }
+                }
+            };
+
+            _mockProductInfoService.Setup(x => x.GetProductInfoAsync("BTC-USD"))
+                .ReturnsAsync(new ProductInfo
+                {
+                    ProductId = "BTC-USD",
+                    BaseIncrement = 0.00001m,
+                    MinMarketFunds = 10m,
+                    Status = "online",
+                    StatusMessage = "",
+                    DisplayName = "BTC/USD",
+                    HighBidLimitPercentage = "",
+                    TradingDisabled = false
+                });
+
+            // Act
+            var result = await _service.ValidateOrderAsync(orderRequest);
+
+            // Assert
+            Assert.IsFalse(result.IsValid);
+            Assert.IsTrue(result.Warnings.Any(w => w.Contains("QuoteSize is not supported for market SELL orders")));
         }
     }
 } 

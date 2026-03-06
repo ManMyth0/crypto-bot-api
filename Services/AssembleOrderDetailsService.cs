@@ -25,7 +25,8 @@ namespace crypto_bot_api.Services
                     Asset_Pair = string.Empty,
                     Initial_Size = initialSize,
                     Commissions = 0m,
-                    Acquired_Quantity = 0m
+                    Acquired_Quantity = 0m,
+                    Currency_Spent = 0m
                 };
             }
 
@@ -41,7 +42,8 @@ namespace crypto_bot_api.Services
                     Asset_Pair = string.Empty,
                     Initial_Size = initialSize,
                     Commissions = 0m,
-                    Acquired_Quantity = 0m
+                    Acquired_Quantity = 0m,
+                    Currency_Spent = 0m
                 };
             }
 
@@ -55,7 +57,8 @@ namespace crypto_bot_api.Services
                 Initial_Size = initialSize,
                 Commissions = _calculator.CalculateTotalCommission(fills),
                 Acquired_Price = _calculator.CalculateTotalPrice(fills),
-                Acquired_Quantity = _calculator.CalculateTotalSize(fills)
+                Acquired_Quantity = _calculator.CalculateTotalSize(fills),
+                Currency_Spent = _calculator.CalculateTotalQuoteValue(fills)
             };
 
             // Parse DateTime

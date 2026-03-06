@@ -17,6 +17,10 @@ builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning);
 // Load user secrets before adding services
 builder.Configuration.AddUserSecrets<Program>();
 
+// Configure OMS feature gate settings
+builder.Services.Configure<OmsFeatureOptions>(
+    builder.Configuration.GetSection(OmsFeatureOptions.ConfigurationSection));
+
 // Configure sandbox mode
 builder.Services.Configure<SandboxConfiguration>(
     builder.Configuration.GetSection(SandboxConfiguration.ConfigurationSection));
@@ -35,10 +39,23 @@ builder.Services.AddCoinbaseRateLimiting(builder.Configuration);
 
 // Retrieve the connection string from user secrets
 var connectionString = builder.Configuration["PostgresLocalDatabaseConnection"];
+var hasConnectionString = !string.IsNullOrWhiteSpace(connectionString);
+var omsPersistenceProvider = builder.Configuration[$"{OmsFeatureOptions.ConfigurationSection}:PersistenceProvider"];
+var normalizedOmsPersistenceProvider = (omsPersistenceProvider ?? "auto").Trim().ToLowerInvariant();
+var useDatabaseOmsStore = normalizedOmsPersistenceProvider switch
+{
+    "database" => hasConnectionString,
+    "memory" => false,
+    "auto" => hasConnectionString,
+    _ => hasConnectionString
+};
 
-// Register your DbContext to use PostgreSQL
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(connectionString));
+if (hasConnectionString)
+{
+    // Register DbContext only when a DB connection string is available.
+    builder.Services.AddDbContext<AppDbContext>(options =>
+        options.UseNpgsql(connectionString));
+}
 
 // Register services for Coinbase API clients with rate limiting
 builder.Services.AddCoinbaseHttpClient<ICoinbaseAccountApiClient, CoinbaseAccountApiClient>();
@@ -47,9 +64,39 @@ builder.Services.AddCoinbaseHttpClient<ICoinbaseOrderApiClient, CoinbaseOrderApi
 // Register AssembleOrderDetailsService
 builder.Services.AddScoped<IAssembleOrderDetailsService, AssembleOrderDetailsService>();
 
-// Register Position Management Services
-builder.Services.AddSingleton<TradeMetricsCalculator>();
-builder.Services.AddScoped<IPositionManagementService, PositionManagementService>();
+// Register OMS state store + feature gate
+builder.Services.AddSingleton<InMemoryOmsStateStore>();
+if (useDatabaseOmsStore)
+{
+    builder.Services.AddScoped<DatabaseOmsStateStore>();
+    builder.Services.AddScoped<IOmsStateStore>(provider =>
+    {
+        var primaryStore = provider.GetRequiredService<DatabaseOmsStateStore>();
+        var fallbackStore = provider.GetRequiredService<InMemoryOmsStateStore>();
+        var logger = provider.GetRequiredService<ILogger<ResilientOmsStateStore>>();
+        return new ResilientOmsStateStore(primaryStore, fallbackStore, logger);
+    });
+}
+else
+{
+    builder.Services.AddScoped<IOmsStateStore>(provider => provider.GetRequiredService<InMemoryOmsStateStore>());
+}
+builder.Services.AddScoped<IOmsFeatureGateService, OmsFeatureGateService>();
+
+// Register OMS-related services with DB/no-DB behavior
+if (hasConnectionString)
+{
+    builder.Services.AddSingleton<TradeMetricsCalculator>();
+    builder.Services.AddScoped<IPositionManagementService, PositionManagementService>();
+    builder.Services.AddScoped<ITradeExecutionService, TradeExecutionService>();
+    builder.Services.AddScoped<IProductInfoService, ProductInfoService>();
+}
+else
+{
+    builder.Services.AddScoped<IPositionManagementService, DisabledPositionManagementService>();
+    builder.Services.AddScoped<ITradeExecutionService, DisabledTradeExecutionService>();
+    builder.Services.AddScoped<IProductInfoService, DisabledProductInfoService>();
+}
 
 // Register OrderMonitoringService with its dependencies
 builder.Services.AddScoped<IOrderMonitoringService>(provider =>
@@ -68,7 +115,6 @@ builder.Services.AddScoped<IOrderMonitoringService>(provider =>
 
 // Register services
 builder.Services.AddScoped<IOrderValidationService, OrderValidationService>();
-builder.Services.AddScoped<IProductInfoService, ProductInfoService>();
 
 // Add controllers to the container
 builder.Services.AddControllers();
@@ -82,8 +128,28 @@ var app = builder.Build();
 // Initialize product info
 using (var scope = app.Services.CreateScope())
 {
+    var logger = scope.ServiceProvider
+        .GetRequiredService<ILoggerFactory>()
+        .CreateLogger("Startup");
+    var omsGate = scope.ServiceProvider.GetRequiredService<IOmsFeatureGateService>();
+    var omsState = await omsGate.GetStateAsync();
     var productInfoService = scope.ServiceProvider.GetRequiredService<IProductInfoService>();
-    await productInfoService.InitializeAsync();
+
+    logger.LogInformation(
+        "OMS startup state resolved: mode={TrackingMode}, store={Store}, providerSetting={ProviderSetting}, hasConnectionString={HasConnectionString}",
+        omsState.TrackingMode,
+        omsState.Store,
+        string.IsNullOrWhiteSpace(omsPersistenceProvider) ? "auto(default)" : omsPersistenceProvider,
+        hasConnectionString);
+
+    if (omsState.TrackingMode != TrackingModes.None)
+    {
+        await productInfoService.InitializeAsync();
+    }
+    else
+    {
+        logger.LogInformation("Tracking mode is NONE at startup; skipping product metadata initialization");
+    }
 }
 
 // Configure the HTTP request pipeline

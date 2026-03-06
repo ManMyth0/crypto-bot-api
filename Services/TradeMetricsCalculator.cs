@@ -7,6 +7,7 @@ namespace crypto_bot_api.Services
         decimal CalculateTotalCommission(JsonArray fills);
         decimal CalculateTotalPrice(JsonArray fills);
         decimal CalculateTotalSize(JsonArray fills);
+        decimal CalculateTotalQuoteValue(JsonArray fills);
         decimal CalculateProfitLoss(bool isLong, decimal quantity, decimal entryPrice, decimal exitPrice);
         decimal CalculatePercentageReturn(bool isLong, decimal entryPrice, decimal exitPrice);
     }
@@ -29,37 +30,20 @@ namespace crypto_bot_api.Services
 
         public decimal CalculateTotalPrice(JsonArray fills)
         {
-            decimal totalPrice = 0m;
-            decimal totalSize = 0m;
-
-            foreach (var fill in fills)
-            {
-                var priceStr = fill?["price"]?.GetValue<string>();
-                var sizeStr = fill?["size"]?.GetValue<string>();
-
-                if (decimal.TryParse(priceStr, out decimal price) &&
-                    decimal.TryParse(sizeStr, out decimal size))
-                {
-                    totalPrice += price * size;
-                    totalSize += size;
-                }
-            }
-
-            return totalSize > 0 ? totalPrice / totalSize : 0m;
+            var (baseSize, quoteValue) = CalculateBaseAndQuoteTotals(fills);
+            return baseSize > 0 ? quoteValue / baseSize : 0m;
         }
 
         public decimal CalculateTotalSize(JsonArray fills)
         {
-            decimal totalSize = 0m;
-            foreach (var fill in fills)
-            {
-                var sizeStr = fill?["size"]?.GetValue<string>();
-                if (decimal.TryParse(sizeStr, out decimal size))
-                {
-                    totalSize += size;
-                }
-            }
-            return totalSize;
+            var (baseSize, _) = CalculateBaseAndQuoteTotals(fills);
+            return baseSize;
+        }
+
+        public decimal CalculateTotalQuoteValue(JsonArray fills)
+        {
+            var (_, quoteValue) = CalculateBaseAndQuoteTotals(fills);
+            return quoteValue;
         }
 
         public decimal CalculateProfitLoss(bool isLong, decimal quantity, decimal entryPrice, decimal exitPrice)
@@ -86,6 +70,43 @@ namespace crypto_bot_api.Services
             {
                 return ((entryPrice - exitPrice) / entryPrice) * 100m;
             }
+        }
+
+        private static (decimal BaseSize, decimal QuoteValue) CalculateBaseAndQuoteTotals(JsonArray fills)
+        {
+            decimal baseSize = 0m;
+            decimal quoteValue = 0m;
+
+            foreach (var fill in fills)
+            {
+                var priceStr = fill?["price"]?.GetValue<string>();
+                var sizeStr = fill?["size"]?.GetValue<string>();
+                var sizeInQuote = string.Equals(
+                    fill?["size_in_quote"]?.ToString(),
+                    "true",
+                    StringComparison.OrdinalIgnoreCase);
+
+                if (!decimal.TryParse(priceStr, out var price) || !decimal.TryParse(sizeStr, out var size))
+                {
+                    continue;
+                }
+
+                if (sizeInQuote)
+                {
+                    quoteValue += size;
+                    if (price > 0m)
+                    {
+                        baseSize += size / price;
+                    }
+                }
+                else
+                {
+                    baseSize += size;
+                    quoteValue += price * size;
+                }
+            }
+
+            return (baseSize, quoteValue);
         }
     }
 } 

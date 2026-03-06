@@ -8,6 +8,7 @@ namespace crypto_bot_api.Tests.Services
     {
         private AppDbContext? _context;
         private IConfiguration? _configuration;
+        private string? _connectionString;
 
         [TestInitialize]
         public void Setup()
@@ -20,11 +21,16 @@ namespace crypto_bot_api.Tests.Services
             _configuration = builder.Build();
 
             // Get connection string from user secrets
-            var connectionString = _configuration["PostgresLocalDatabaseConnection"];
+            _connectionString = _configuration["PostgresLocalDatabaseConnection"];
+
+            if (string.IsNullOrWhiteSpace(_connectionString))
+            {
+                return;
+            }
             
             // Create DbContext options
             var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseNpgsql(connectionString)
+                .UseNpgsql(_connectionString)
                 .EnableSensitiveDataLogging() // Helpful for debugging
                 .Options;
 
@@ -34,6 +40,11 @@ namespace crypto_bot_api.Tests.Services
         [TestMethod]
         public async Task DatabaseCRUD_FullLifecycle_WorksAsExpected()
         {
+            if (string.IsNullOrWhiteSpace(_connectionString))
+            {
+                Assert.Inconclusive("PostgresLocalDatabaseConnection is not configured for integration tests.");
+            }
+
             // Verify context is initialized
             Assert.IsNotNull(_context, "Database context should be initialized");
 
